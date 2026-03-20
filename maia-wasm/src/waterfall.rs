@@ -195,11 +195,9 @@ impl Waterfall {
         // Convert to "dB". We don't include the 10.0 factor to save us a multiplication.
         // This will later be taken into account in the shader.
         for x in spectrum_texture.iter_mut() {
-            // do not compute the log10 of pixels that are zero to avoid the
-            // shader from having to handle -infty
-            if *x != 0.0 {
-                *x = x.log10();
-            }
+            // NOTE: log10(0.0) produces f32::NEG_INFINITY, which shader handles
+            // just fine and so we don't need to special case 0.0 (or negative)
+            *x = x.log10();
         }
     }
 
