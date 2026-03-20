@@ -13,11 +13,28 @@ use std::rc::Rc;
 use wasm_bindgen::prelude::*;
 use web_sys::{Performance, WebGlProgram, WebGlTexture, WebGlVertexArrayObject};
 
+/// WaterfallShape
+///
+/// Holds the texture shape of a waterfall: the number of frequency
+/// samples (width) by the number of time samples (height).
+///
+/// To enable scrolling, the texture will have a height that is
+/// *twice the visible height*. So to to get a certain number
+/// of visible time samples, set `time` to twice that value.
+#[derive(Copy, Clone)]
+pub struct WaterfallShape {
+    /// Number of frequency samples (width)
+    pub freq: usize,
+    /// Number of time samples (height)
+    pub time: usize,
+}
+
 /// Waterfall.
 ///
 /// This object is used to create and add a WebGL2 waterfall display to a
 /// [`RenderEngine`] and to modify the parameters of the waterfall.
 pub struct Waterfall {
+    shape: WaterfallShape,
     texture_map: Box<[f32]>,
     enables: Enables,
     uniforms: Uniforms,
@@ -94,11 +111,6 @@ impl Waterfall {
     // number of indices for a rectangle
     const RECTANGLE_NUM_INDICES: usize = 6;
 
-    const TEXTURE_WIDTH: usize = 4096;
-    const TEXTURE_HEIGHT: usize = 512;
-
-    const SPECTRUM_POINTS: usize = Self::TEXTURE_WIDTH;
-
     // horizontal divisions are spaced by 1 dB; these cover a 200 dB range,
     // which is more than enough
     const HORIZONTAL_DIVISIONS: usize = 200;
@@ -110,23 +122,24 @@ impl Waterfall {
     ///
     /// The `performance` parameter should contain a performance object obtained
     /// with [`web_sys::Window::performance`].
-    pub fn new(engine: &mut RenderEngine, performance: Performance) -> Result<Waterfall, JsValue> {
+    pub fn new(engine: &mut RenderEngine, performance: Performance, shape: WaterfallShape) -> Result<Waterfall, JsValue> {
         let programs = Programs {
             frequency_labels: Self::frequency_labels_program(engine)?,
             frequency_ticks: Self::frequency_ticks_program(engine)?,
         };
         // These default values will be overwritten by the UI
         let samp_rate = 30.72e6;
-        let center_freq = Self::actual_center_freq(2400e6, samp_rate);
+        let center_freq = Self::actual_center_freq(2400e6, samp_rate, shape.freq);
         let mut w = Waterfall {
-            texture_map: vec![0.0; Self::TEXTURE_WIDTH * Self::TEXTURE_HEIGHT].into_boxed_slice(),
+            shape: shape,
+            texture_map: vec![0.0; shape.freq * shape.time].into_boxed_slice(),
             enables: Enables::default(),
             uniforms: Uniforms::new(),
             textures: Textures::new(engine)?,
             programs,
             vaos: VAOs::default(),
             performance,
-            current_draw_line: Self::TEXTURE_HEIGHT - 1,
+            current_draw_line: shape.time - 1,
             last_draw_line: 0,
             waterfall_wraps: 0,
             last_spectrum_timestamp: None,
@@ -174,10 +187,10 @@ impl Waterfall {
     /// it. The spectrum is given in linear power units.
     pub fn put_waterfall_spectrum(&mut self, spectrum_linear: &js_sys::Float32Array) {
         self.last_spectrum_timestamp = Some(self.performance.now() as f32);
-        self.current_draw_line = (self.current_draw_line + 1) % Self::TEXTURE_HEIGHT;
+        self.current_draw_line = (self.current_draw_line + 1) % self.shape.time;
         let line = self.current_draw_line;
         let spectrum_texture =
-            &mut self.texture_map[line * Self::TEXTURE_WIDTH..(line + 1) * Self::TEXTURE_WIDTH];
+            &mut self.texture_map[line * self.shape.freq..(line + 1) * self.shape.freq];
         spectrum_linear.copy_to(spectrum_texture);
         // Convert to "dB". We don't include the 10.0 factor to save us a multiplication.
         // This will later be taken into account in the shader.
@@ -212,7 +225,7 @@ impl Waterfall {
             }
             _ => 0.0,
         };
-        let draw_t = (draw_lines_coarse + draw_lines_fine) / Self::TEXTURE_HEIGHT as f32;
+        let draw_t = (draw_lines_coarse + draw_lines_fine) / self.shape.time as f32;
         // TODO use elapsed_ms to effect draw_t. This needs us to know the spectrometer rate.
         self.uniforms.time_translation.set_data(4.0 * draw_t);
 
@@ -220,16 +233,16 @@ impl Waterfall {
         let start_draw = if end_draw < self.last_draw_line {
             // wraps around
             let start_wrap = self.last_draw_line + 1;
-            if start_wrap != Self::TEXTURE_HEIGHT {
+            if start_wrap != self.shape.time {
                 // Last render didn't finish the bottom of the texture. Update
                 // it and load it.
                 engine.texture_subimage::<R16f>(
                     &self.textures.waterfall,
-                    &self.texture_map[start_wrap * Self::TEXTURE_WIDTH..],
+                    &self.texture_map[start_wrap * self.shape.freq..],
                     0,
                     start_wrap,
-                    Self::TEXTURE_WIDTH,
-                    Self::TEXTURE_HEIGHT - start_wrap,
+                    self.shape.freq,
+                    self.shape.time - start_wrap,
                 )?;
             }
             self.waterfall_wraps += 1;
@@ -242,10 +255,10 @@ impl Waterfall {
             engine.texture_subimage::<R16f>(
                 &self.textures.waterfall,
                 &self.texture_map
-                    [start_draw * Self::TEXTURE_WIDTH..(end_draw + 1) * Self::TEXTURE_WIDTH],
+                    [start_draw * self.shape.freq..(end_draw + 1) * self.shape.freq],
                 0,
                 start_draw,
-                Self::TEXTURE_WIDTH,
+                self.shape.freq,
                 end_draw - start_draw + 1,
             )?;
         }
@@ -283,7 +296,7 @@ impl Waterfall {
         samp_rate: f64,
         engine: &mut RenderEngine,
     ) -> Result<(), JsValue> {
-        let center_freq = Self::actual_center_freq(center_freq, samp_rate);
+        let center_freq = Self::actual_center_freq(center_freq, samp_rate, self.shape.freq);
         if center_freq != self.center_freq || samp_rate != self.samp_rate {
             self.center_freq = center_freq;
             self.samp_rate = samp_rate;
@@ -293,11 +306,11 @@ impl Waterfall {
         Ok(())
     }
 
-    fn actual_center_freq(center_freq: f64, samp_rate: f64) -> f64 {
+    fn actual_center_freq(center_freq: f64, samp_rate: f64, num_freq_samples: usize) -> f64 {
         // Take note that the actual center_frequency in the waterfall is not
         // baseband DC, but rather the frequency between the DC FFT bin and one
         // bin to the left.
-        let fft_bin_hz = samp_rate / Self::TEXTURE_WIDTH as f64;
+        let fft_bin_hz = samp_rate / num_freq_samples as f64;
         center_freq - 0.5 * fft_bin_hz
     }
 
@@ -308,14 +321,14 @@ impl Waterfall {
     pub fn get_freq_samprate(&self) -> (f64, f64) {
         let samp_rate = self.samp_rate;
         (
-            Self::inv_actual_center_freq(self.center_freq, samp_rate),
+            Self::inv_actual_center_freq(self.center_freq, samp_rate, self.shape.freq),
             samp_rate,
         )
     }
 
-    fn inv_actual_center_freq(center_freq: f64, samp_rate: f64) -> f64 {
+    fn inv_actual_center_freq(center_freq: f64, samp_rate: f64, num_freq_samples: usize) -> f64 {
         // inverse of acqtual_center_freq
-        let fft_bin_hz = samp_rate / Self::TEXTURE_WIDTH as f64;
+        let fft_bin_hz = samp_rate / num_freq_samples as f64;
         center_freq + 0.5 * fft_bin_hz
     }
 
@@ -428,14 +441,14 @@ impl Waterfall {
     }
 
     fn spectrum_object(&self, engine: &mut RenderEngine) -> Result<RenderObject, JsValue> {
-        let program = Self::spectrum_program(engine)?;
+        let program = Self::spectrum_program(engine, self.shape.freq)?;
         let vao = self.spectrum_vao(engine, &program)?;
         Ok(RenderObject {
             enabled: Rc::clone(&self.enables.spectrum),
             program,
             vao,
             draw_mode: DrawMode::Triangles,
-            draw_num_indices: Rc::new(Cell::new(6 * (Self::SPECTRUM_POINTS - 1) as u32)),
+            draw_num_indices: Rc::new(Cell::new(6 * (self.shape.freq - 1) as u32)),
             draw_offset_elements: Rc::new(Cell::new(0)),
             uniforms: self.uniforms.spectrum_uniforms(),
             textures: self.textures.spectrum_textures(),
@@ -555,7 +568,7 @@ impl Waterfall {
         engine.make_program(source)
     }
 
-    fn spectrum_program(engine: &RenderEngine) -> Result<Rc<WebGlProgram>, JsValue> {
+    fn spectrum_program(engine: &RenderEngine, num_freq_samples: usize) -> Result<Rc<WebGlProgram>, JsValue> {
         let source = ProgramSource {
             vertex_shader: &format!(
                 r#"#version 300 es
@@ -594,7 +607,7 @@ impl Waterfall {
             gl_Position = vec4(positionExpand, 0.0, 1.0);
             vSignedDistance = aPosition.y;
         }}"#,
-                (Self::TEXTURE_WIDTH - 1) as f32
+                (num_freq_samples - 1) as f32
             ),
             fragment_shader: r#"#version 300 es
         precision highp float;
@@ -765,14 +778,14 @@ impl Waterfall {
         engine: &mut RenderEngine,
         program: &WebGlProgram,
     ) -> Result<Rc<WebGlVertexArrayObject>, JsValue> {
-        let step = 2.0 / (Self::SPECTRUM_POINTS - 1) as f64;
-        let vertices: Vec<f32> = (0..Self::SPECTRUM_POINTS)
+        let step = 2.0 / (self.shape.freq - 1) as f64;
+        let vertices: Vec<f32> = (0..self.shape.freq)
             .flat_map(|j| {
                 let x = (-1.0 + step * j as f64) as f32;
                 [x, -1.0, x, 1.0]
             })
             .collect();
-        let indices: Vec<u16> = (0..2 * u16::try_from(Self::SPECTRUM_POINTS).unwrap() - 2)
+        let indices: Vec<u16> = (0..2 * u16::try_from(self.shape.freq).unwrap() - 2)
             .flat_map(|j| [j, j + 1, j + 2])
             .collect();
         let vao = engine
@@ -1022,8 +1035,8 @@ impl Waterfall {
         engine.texture_image::<R16f>(
             &self.textures.waterfall,
             &self.texture_map,
-            Self::TEXTURE_WIDTH,
-            Self::TEXTURE_HEIGHT,
+            self.shape.freq,
+            self.shape.time,
         )
     }
 

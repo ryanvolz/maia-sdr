@@ -11,7 +11,7 @@ use web_sys::{Document, HtmlCanvasElement, Window};
 
 use crate::render::RenderEngine;
 use crate::ui::Ui;
-use crate::waterfall::Waterfall;
+use crate::waterfall::{Waterfall, WaterfallShape};
 use crate::waterfall_interaction::WaterfallInteraction;
 use crate::websocket::WebSocketClient;
 
@@ -52,8 +52,10 @@ pub fn maia_wasm_start() -> Result<(), JsValue> {
             .dyn_into::<web_sys::HtmlCanvasElement>()?,
     );
 
+    let shape: WaterfallShape = WaterfallShape {freq: 4096, time: 512};
+
     let (render_engine, waterfall, mut waterfall_interaction) =
-        new_waterfall(&window, &document, &canvas)?;
+        new_waterfall(&window, &document, &canvas, shape)?;
     WebSocketClient::start(&window, Rc::clone(&waterfall))?;
     let ui = Ui::new(
         Rc::clone(&window),
@@ -87,6 +89,7 @@ pub fn new_waterfall(
     window: &Rc<Window>,
     document: &Document,
     canvas: &Rc<HtmlCanvasElement>,
+    shape: WaterfallShape,
 ) -> Result<
     (
         Rc<RefCell<RenderEngine>>,
@@ -103,6 +106,7 @@ pub fn new_waterfall(
     let waterfall = Rc::new(RefCell::new(Waterfall::new(
         &mut render_engine.borrow_mut(),
         window.performance().ok_or("unable to get performance")?,
+        shape,
     )?));
     let waterfall_interaction = WaterfallInteraction::new(
         Rc::clone(window),
