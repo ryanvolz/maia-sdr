@@ -1132,7 +1132,11 @@ impl Waterfall {
     ///
     /// The rate is indicated in Hz (updates per second).
     pub fn set_waterfall_update_rate(&mut self, rate: f32) {
-        self.waterfall_rate = Some(rate);
+        if rate >= 0.0 {
+            self.waterfall_rate = Some(rate);
+        } else {
+            self.waterfall_rate = None;
+        }
     }
 }
 
