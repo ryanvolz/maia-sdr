@@ -185,8 +185,36 @@ impl Waterfall {
     ///
     /// This function updates the waterfall by adding a new spectrum line to
     /// it. The spectrum is given in linear power units.
+    ///
+    /// The spectrum is timestamped with the current time. To use a different
+    /// time, see [`put_waterfall_spectrum_at`](Waterfall::put_waterfall_spectrum_at).
     pub fn put_waterfall_spectrum(&mut self, spectrum_linear: &js_sys::Float32Array) {
-        self.last_spectrum_timestamp = Some(self.performance.now() as f32);
+        let timestamp_ms = self.performance.now();
+        self.put_waterfall_spectrum_at(spectrum_linear, timestamp_ms);
+    }
+
+    /// Adds a spectrum line to the waterfall with a given timestamp.
+    ///
+    /// This is the same as
+    /// [`put_waterfall_spectrum`](Waterfall::put_waterfall_spectrum), except
+    /// that the time associated with the spectrum is given by `timestamp_ms`
+    /// instead of being the time of the call. The timestamp is used for the
+    /// smooth animation interpolation between waterfall lines (see
+    /// [`set_waterfall_update_rate`](Waterfall::set_waterfall_update_rate)),
+    /// so it allows a spectrum that is added after the time it belongs to,
+    /// such as one that was delayed, to be drawn as if it had been added on
+    /// time.
+    ///
+    /// The timestamp is in milliseconds and must use the same time base as
+    /// [`Performance::now`](web_sys::Performance::now), which is also the time
+    /// base of the `dt` argument of
+    /// [`prepare_render`](Waterfall::prepare_render).
+    pub fn put_waterfall_spectrum_at(
+        &mut self,
+        spectrum_linear: &js_sys::Float32Array,
+        timestamp_ms: f64,
+    ) {
+        self.last_spectrum_timestamp = Some(timestamp_ms as f32);
         self.current_draw_line = (self.current_draw_line + 1) % self.shape.time;
         let line = self.current_draw_line;
         let spectrum_texture =
